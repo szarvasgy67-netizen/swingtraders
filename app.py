@@ -7,6 +7,12 @@ from datetime import datetime, date
 import config
 
 st.set_page_config(page_title="Swingtrader Co-Pilot", page_icon="📈", layout="wide")
+st.info(
+    "ℹ️ **Jogi és befektetési tájékoztató:** Ez az alkalmazás mesterséges intelligencia (AI) közreműködésével készült. "
+    "A megjelenő piaci adatok, technikai elemzések és kereskedési jelzések kizárólag tájékoztató és oktatási célokat szolgálnak – "
+    "nem minősülnek befektetési tanácsadásnak, pénzügyi ajánlásnak vagy értékpapír vételére/eladására vonatkozó felhívásnak. "
+    "A tőzsdei kereskedés magas kockázattal jár!"
+)
 
 RED_FLAG_KEYWORDS = [
     "ceo", "resign", "step down", "steps down", "depart", 
