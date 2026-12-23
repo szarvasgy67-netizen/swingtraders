@@ -71,6 +71,7 @@ def analyze_market_regime(benchmarks):
         except Exception:
             continue
     return results
+
 @st.cache_data(ttl=1800)
 def scan_watchlist(tickers):
     candidates = []
@@ -194,7 +195,6 @@ def scan_short_watchlist(tickers):
         except Exception:
             continue
     return pd.DataFrame(candidates)
-
 @st.cache_data(ttl=900)
 def get_chart_data(ticker):
     try:
@@ -207,6 +207,7 @@ def get_chart_data(ticker):
         return df_c
     except Exception:
         return pd.DataFrame()
+
 def check_position_status(ticker, entry_price, entry_date_val):
     try:
         stock = yf.Ticker(ticker)
@@ -274,6 +275,117 @@ def scan_breaking_news(ticker):
     except Exception:
         pass
     return alerts
+
+def evaluate_live_top10_risks(
+    market_name, regime_data, sel_ticker, chart_df, entry_px, stop_px,
+    pos_val_huf, capital_huf, risk_pct, active_pos_count
+):
+    checks = []
+    any_red = any("🔴" in v.get("regime", "") for v in regime_data.values()) if regime_data else False
+    checks.append((
+        not any_red,
+        "1. Piaci Rezsim ellenszél",
+        "🚨 Piros rezsim van! Long vételeknél magas a kudarc esélye." if any_red else "✅ A piaci környezet nem piros."
+    ))
+
+    stop_dist_pct = ((entry_px - stop_px) / entry_px * 100) if entry_px > 0 else 0
+    bad_stop = stop_dist_pct < 1.5 or stop_dist_pct > 10.0
+    checks.append((
+        not bad_stop,
+        "2. Stop-Loss távolság hibája",
+        f"⚠️ Stop távolság: {stop_dist_pct:.1f}% (ideális: 2–8% között)." if bad_stop else f"✅ Stop távolság rendben ({stop_dist_pct:.1f}%)."
+    ))
+
+    conc_pct = (pos_val_huf / capital_huf * 100) if capital_huf > 0 else 0
+    too_big = conc_pct > 45.0
+    checks.append((
+        not too_big,
+        "3. Túl nagy pozíciósúly",
+        f"🚨 A tőkéd {conc_pct:.1f}%-át tennéd egyetlen papírba (max 45%)!" if too_big else f"✅ Pozíciósúly rendben ({conc_pct:.1f}%)."
+    ))
+
+    high_risk = (risk_pct * 100) > 1.5
+    checks.append((
+        not high_risk,
+        "4. Túlzott kötésenkénti kockázat",
+        f"⚠️ {risk_pct*100:.2f}% kockázatot állítottál be (ajánlott: 1.0–1.5%)." if high_risk else f"✅ Kockázat mértéke fegyelmezett ({risk_pct*100:.2f}%)."
+    ))
+
+    below_sma = False
+    if not chart_df.empty and len(chart_df) >= 50:
+        c_last = float(chart_df["Close"].iloc[-1])
+        s20 = float(chart_df["SMA20"].iloc[-1])
+        s50 = float(chart_df["SMA50"].iloc[-1])
+        if c_last < s20 or c_last < s50:
+            below_sma = True
+    checks.append((
+        not below_sma,
+        "5. Zuhanó kés / Trend elleni Long",
+        f"🚨 A(z) {sel_ticker} az SMA20 vagy SMA50 alatt van – ne kapj el zuhanó kést!" if below_sma else f"✅ A(z) {sel_ticker} az SMA20 és SMA50 felett mozog."
+    ))
+
+    overbought = False
+    rsi_val = 50.0
+    if not chart_df.empty and len(chart_df) >= 15:
+        delta = chart_df["Close"].diff()
+        gain = (delta.where(delta > 0, 0)).rolling(14).mean()
+        loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
+        rsi_series = 100 - (100 / (1 + (gain / loss)))
+        rsi_val = float(rsi_series.iloc[-1])
+        if rsi_val > 70:
+            overbought = True
+    checks.append((
+        not overbought,
+        "6. Túlfűtött (FOMO) beszálló",
+        f"⚠️ RSI = {rsi_val:.1f} (túlvett zóna, nagy a visszahúzás esélye)." if overbought else f"✅ RSI nem túlvett ({rsi_val:.1f})."
+    ))
+
+    earn_danger = False
+    earn_msg = "✅ Nincs 7 napon belüli gyorsjelentés."
+    try:
+        cal = yf.Ticker(sel_ticker).calendar
+        if isinstance(cal, dict) and "Earnings Date" in cal and len(cal["Earnings Date"]) > 0:
+            ne = cal["Earnings Date"][0]
+            if hasattr(ne, "date"):
+                ne = ne.date()
+            if isinstance(ne, date):
+                d_left = (ne - date.today()).days
+                if 0 <= d_left <= 7:
+                    earn_danger = True
+                    earn_msg = f"🚨 {d_left} nap múlva gyorsjelentés ({ne}) – Gap-veszély!"
+    except Exception:
+        pass
+    checks.append((not earn_danger, "7. Gyorsjelentés előtti belépés", earn_msg))
+
+    news_list = scan_breaking_news(sel_ticker)
+    has_red_news = any("PIROS ZÁSZLÓ" in n for n in news_list)
+    checks.append((
+        not has_red_news,
+        "8. Negatív hír / Piros zászló",
+        f"🚨 Veszélyes hír a(z) {sel_ticker} kapcsán – nézd meg a Hírradart!" if has_red_news else "✅ Nincs piros zászlós hír."
+    ))
+
+    non_us = "USA" not in market_name
+    low_vol = False
+    if not chart_df.empty and "Volume" in chart_df.columns:
+        avg_vol = float(chart_df["Volume"].tail(20).mean())
+        if avg_vol < 500_000:
+            low_vol = True
+    need_limit = non_us or low_vol
+    checks.append((
+        not need_limit,
+        "9. Piaci (Market) megbízás veszélye",
+        "⚠️ Kisebb forgalom vagy EU/BÉT/Ázsia piac: CSAK Limit megbízást használj az IBKR-ben!" if need_limit else "✅ Magas forgalmú USA papír."
+    ))
+
+    over_limit = active_pos_count > config.MAX_POSITIONS or capital_huf > config.MAX_CAPITAL_HUF
+    checks.append((
+        not over_limit,
+        "10. Szabályzati keret túllépése",
+        f"⚠️ Túllépted a max. {config.MAX_POSITIONS} pozíciót vagy a {config.MAX_CAPITAL_HUF:,.0f} Ft keretet!" if over_limit else "✅ Tőkekeret és pozíciószám rendben."
+    ))
+
+    return checks
 
 @st.cache_data(ttl=3600)
 def analyze_period_multicurrency(tickers, default_fx_ticker, start_date, end_date, invest_huf=1_000_000):
@@ -382,6 +494,7 @@ def scan_market_shocks(universe_tickers, start_date, end_date, min_daily_move_pc
     if not res_df.empty:
         res_df = res_df.sort_values(by="Dátum", ascending=False)
     return res_df
+
 # ==========================================
 # OLDALSÁV (SIDEBAR)
 # ==========================================
@@ -479,6 +592,7 @@ with main_tab1:
             key=f"stp_{sel_ticker}"
         )
 
+        pos_value_huf = 0.0
         if entry_price > stop_price:
             risk_per_share = entry_price - stop_price
             max_risk_in_pos_ccy = max_risk_huf / pos_fx_rate
@@ -537,6 +651,26 @@ with main_tab1:
                     if not news:
                         st.write("Nincs friss hír.")
 
+    st.divider()
+    live_checks = evaluate_live_top10_risks(
+        selected_market_name, regime_data, sel_ticker, chart_df,
+        entry_price, stop_price, pos_value_huf,
+        capital_huf, risk_pct, active_count
+    )
+    warn_count = sum(1 for ok, _, _ in live_checks if not ok)
+    radar_title = (
+        f"🚨 ÉLŐ TOP 10 HIBA-RADAR ({sel_ticker}): {warn_count} aktív figyelmeztetés!"
+        if warn_count > 0
+        else f"✅ ÉLŐ TOP 10 HIBA-RADAR ({sel_ticker}): Minden zöld (0 hiba)!"
+    )
+    with st.expander(radar_title, expanded=(warn_count > 0)):
+        c_r1, c_r2 = st.columns(2)
+        for idx, (ok, title, msg) in enumerate(live_checks):
+            target_col = c_r1 if idx < 5 else c_r2
+            if ok:
+                target_col.success(f"**{title}**\n\n{msg}")
+            else:
+                target_col.error(f"**{title}**\n\n{msg}")
 # ------------------------------------------
 # 2. FÜL: IDŐSZAKOS VISSZATEKINTŐ ELEMZŐ
 # ------------------------------------------
@@ -616,7 +750,6 @@ with main_tab2:
                 st.dataframe(df_shocks, use_container_width=True, hide_index=True)
             else:
                 st.info("Nem volt ekkora napi elmozdulás a kiválasztott időszakban.")
-
 # ------------------------------------------
 # 3. FÜL: SHORT JELÖLTEK & MÉRETEZŐ
 # ------------------------------------------
