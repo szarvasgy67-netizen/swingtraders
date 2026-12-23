@@ -395,8 +395,13 @@ with main_tab1:
         pos_fx_pair, pos_ccy = get_ticker_fx_pair(sel_ticker, mkt["fx_ticker"])
         pos_fx_rate = get_fx_rate(pos_fx_pair, fx_rate)
 
-        entry_price = st.number_input(f"Tervezett belépő ({pos_ccy})", min_value=0.1, value=100.0, step=1.0)
-        stop_price = st.number_input(f"Stop-Loss szint ({pos_ccy})", min_value=0.05, value=95.0, step=1.0)
+     chart_df = get_chart_data(sel_ticker)
+     last_px = float(chart_df["Close"].iloc[-1]) if not chart_df.empty else 100.0
+     default_stop = round(last_px * 0.95, 2)
+
+     entry_price = st.number_input(f"Tervezett belépő ({pos_ccy})", min_value=0.1, value=round(last_px, 2), step=1.0, key=f"ent_{sel_ticker}")
+     stop_price = st.number_input(f"Stop-Loss szint ({pos_ccy})", min_value=0.05, value=default_stop, step=1.0, key=f"stp_{sel_ticker}")
+
         if entry_price > stop_price:
             risk_per_share = entry_price - stop_price
             max_risk_in_pos_ccy = max_risk_huf / pos_fx_rate
