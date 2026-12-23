@@ -71,7 +71,6 @@ def analyze_market_regime(benchmarks):
         except Exception:
             continue
     return results
-
 @st.cache_data(ttl=1800)
 def scan_watchlist(tickers):
     candidates = []
@@ -133,6 +132,7 @@ def scan_watchlist(tickers):
         except Exception:
             continue
     return pd.DataFrame(candidates)
+
 @st.cache_data(ttl=1800)
 def scan_short_watchlist(tickers):
     candidates = []
@@ -207,7 +207,6 @@ def get_chart_data(ticker):
         return df_c
     except Exception:
         return pd.DataFrame()
-
 def check_position_status(ticker, entry_price, entry_date_val):
     try:
         stock = yf.Ticker(ticker)
@@ -383,218 +382,6 @@ def scan_market_shocks(universe_tickers, start_date, end_date, min_daily_move_pc
     if not res_df.empty:
         res_df = res_df.sort_values(by="Dátum", ascending=False)
     return res_df
-# ==========================================
-# OLDALSÁV (SIDEBAR)
-# ==========================================
-st.sidebar.title("🌍 Piac & Beállítások")
-selected_market_name = st.sidebar.selectbox("Válassz tőzsdét / régiót:", tuple(MARKETS.keys()), index=0)
-mkt = MARKETS[selected_market_name]
-
-fx_rate = get_fx_rate(mkt["fx_ticker"], mkt["fallback_fx"])
-if mkt["fx_ticker"]:
-    st.sidebar.metric(f"Élő {mkt['currency'].split()[0]}/HUF", f"{fx_rate:.2f} Ft")
-else:
-    st.sidebar.metric("Elszámolási pénznem", "HUF (BÉT)")
-
-capital_huf = st.sidebar.number_input(
-    "Aktív tőke (HUF)",
-    min_value=500_000,
-    max_value=20_000_000,
-    value=config.CURRENT_CAPITAL_HUF,
-    step=150_000
-)
-capital_local = capital_huf / fx_rate
-risk_pct = st.sidebar.slider("Max. kockázat / trade (%)", 0.5, 2.5, config.RISK_PER_TRADE_PCT * 100, 0.25) / 100
-max_risk_huf = capital_huf * risk_pct
-
-st.sidebar.divider()
-if mkt["fx_ticker"]:
-    st.sidebar.write(f"**Tőke helyi devizában:** `{capital_local:,.0f} {mkt['currency'].split()[0]}`")
-st.sidebar.write(f"**Célkeret (Max):** `{config.MAX_CAPITAL_HUF:,.0f} Ft`")
-st.sidebar.write(f"**Max. bukó / kötés:** `{max_risk_huf:,.0f} Ft`")
-st.sidebar.write(f"**Max. egyszerre futó pozíció:** `{config.MAX_POSITIONS} db`")
-st.sidebar.write(f"**Time-Stop szabály:** `{config.TIME_STOP_DAYS} nap` (min. `+{config.TIME_STOP_MIN_PROFIT*100:.0f}%`)")
-
-# ==========================================
-# FŐ FELÜLET (3 FÜL)
-# ==========================================
-st.title(f"📈 Swingtrader Co-Pilot — {selected_market_name}")
-main_tab1, main_tab2, main_tab3 = st.tabs((
-    "🎯 Napi Long Co-Pilot",
-    "🕰️ Időszakos Múlt, Devizahatás & Sokkok",
-    "📉 Short Jelöltek & Méretező"
-))
-
-# ------------------------------------------
-# 1. FÜL: NAPI LONG KERESKEDÉS & POZÍCIÓK
-# ------------------------------------------
-with main_tab1:
-    st.subheader("1. Piaci Rezsim (Érdemes most Longot kereskedni?)")
-    regime_data = analyze_market_regime(mkt["benchmarks"])
-    if regime_data:
-        cols = st.columns(len(regime_data))
-        for idx, (ticker, data) in enumerate(regime_data.items()):
-            with cols[idx]:
-                st.info(f"**{ticker}** ({data['price']:,.2f})\n\n{data['regime']}\n\nSMA20 meredekség: `{data['slope']:.2f}%`")
-
-    st.divider()
-    col_left, col_right = st.columns(2)
-    with col_left:
-        st.subheader("2. Napi Long Jelöltek")
-        custom_tickers = st.text_input(
-            "Figyelt részvények (vesszővel elválasztva)",
-            ", ".join(mkt["watchlist"]),
-            key=f"wl_{selected_market_name}"
-        )
-        ticker_list = [x.strip().upper() for x in custom_tickers.split(",") if x.strip()]
-        if st.button("🔍 Long Szkennelés futtatása", type="primary"):
-            scan_watchlist.clear()
-        df_scan = scan_watchlist(tuple(ticker_list))
-        if not df_scan.empty:
-            st.dataframe(df_scan.sort_values(by="Setup"), use_container_width=True, hide_index=True)
-
-    with col_right:
-        st.subheader("3. Long Pozícióméretező")
-        default_sel = mkt["watchlist"][0]
-        sel_ticker = st.text_input("Kiválasztott Long Ticker", default_sel, key=f"sel_{selected_market_name}").upper()
-        pos_fx_pair, pos_ccy = get_ticker_fx_pair(sel_ticker, mkt["fx_ticker"])
-        pos_fx_rate = get_fx_rate(pos_fx_pair, fx_rate)
-
-        chart_df = get_chart_data(sel_ticker)
-        last_px = float(chart_df["Close"].iloc[-1]) if not chart_df.empty else 100.0
-        default_stop = round(last_px * 0.95, 2)
-        step_val = 10.0 if last_px > 1000 else 1.0
-
-        entry_price = st.number_input(
-            f"Tervezett Long belépő ({pos_ccy})",
-            min_value=0.1,
-            value=round(last_px, 2),
-            step=step_val,
-            key=f"ent_{sel_ticker}"
-        )
-        stop_price = st.number_input(
-            f"Stop-Loss szint ({pos_ccy})",
-            min_value=0.05,
-            value=default_stop,
-            step=step_val,
-            key=f"stp_{sel_ticker}"
-        )
-
-        if entry_price > stop_price:
-            risk_per_share = entry_price - stop_price
-            max_risk_in_pos_ccy = max_risk_huf / pos_fx_rate
-            shares = int(max_risk_in_pos_ccy // risk_per_share)
-            pos_value_local = shares * entry_price
-            pos_value_huf = pos_value_local * pos_fx_rate
-            st.success(f"**Vásárolható mennyiség: {shares} db** ({pos_ccy} elszámolás)")
-            st.write(f"• Pozíció értéke: **{pos_value_huf:,.0f} Ft** (`{pos_value_local:,.2f} {pos_ccy}`)")
-            st.write(f"• Tőke arányában: **{(pos_value_huf / capital_huf)*100:.1f}%**")
-            st.write(f"• Kockáztatott összeg: **{shares * risk_per_share * pos_fx_rate:,.0f} Ft**")
-            if pos_value_huf > capital_huf * 0.45:
-                st.warning("⚠️ Egy pozícióba a tőkéd több mint 45%-át tennéd!")
-        else:
-            st.error("Long ügyletnél a belépő árnak nagyobbnak kell lennie a Stop-Loss árnál!")
-
-    st.divider()
-    st.subheader(f"📊 {sel_ticker} Long Grafikon & Stop-Loss Szintek")
-    if not chart_df.empty:
-        fig = go.Figure()
-        fig.add_trace(go.Candlestick(
-            x=chart_df.index, open=chart_df["Open"], high=chart_df["High"],
-            low=chart_df["Low"], close=chart_df["Close"], name=sel_ticker
-        ))
-        fig.add_trace(go.Scatter(x=chart_df.index, y=chart_df["SMA20"], line=dict(color="royalblue", width=1.5), name="SMA 20"))
-        fig.add_trace(go.Scatter(x=chart_df.index, y=chart_df["SMA50"], line=dict(color="orange", width=1.5), name="SMA 50"))
-        fig.add_hline(y=entry_price, line_dash="dash", line_color="green", annotation_text=f"Long Belépő: {entry_price}")
-        fig.add_hline(y=stop_price, line_dash="dash", line_color="red", annotation_text=f"Stop-Loss: {stop_price}")
-        fig.update_layout(height=450, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=30, b=10), template="plotly_dark")
-        st.plotly_chart(fig, use_container_width=True)
-
-    st.divider()
-    st.subheader("4. Aktív Long Pozíciók & Pajzs (Time-Stop + Hírradar)")
-    default_positions = pd.DataFrame([
-        {"Ticker": mkt["watchlist"][0], "Belépő": round(last_px, 2), "Belépés dátuma": "2026-12-01"}
-    ])
-    edited_df = st.data_editor(default_positions, num_rows="dynamic", use_container_width=True, key=f"ed_{selected_market_name}")
-
-    active_count = len([r for _, r in edited_df.iterrows() if str(r.get("Ticker", "")).strip()])
-    if active_count > config.MAX_POSITIONS:
-        st.warning(f"⚠️ Figyelem: {active_count} aktív pozíciód van, ami meghaladja a maximumot ({config.MAX_POSITIONS} db)!")
-
-    if st.button("🛡️ Pozíciók és Hírek ellenőrzése"):
-        status_rows = [
-            res for _, row in edited_df.iterrows()
-            if str(row["Ticker"]).strip() and pd.notna(row["Belépő"]) and pd.notna(row["Belépés dátuma"])
-            and (res := check_position_status(str(row["Ticker"]).strip().upper(), float(row["Belépő"]), row["Belépés dátuma"]))
-        ]
-        if status_rows:
-            st.dataframe(pd.DataFrame(status_rows), use_container_width=True, hide_index=True)
-            st.markdown("#### 📡 Friss Hírradar a tartott részvényekhez")
-            for r in status_rows:
-                with st.expander(f"{r['Ticker']} – Legfrissebb hírek"):
-                    news = scan_breaking_news(r["Ticker"])
-                    for n in news:
-                        st.error(n) if "PIROS ZÁSZLÓ" in n else st.write(n)
-                    if not news:
-                        st.write("Nincs friss hír.")
-
-# ------------------------------------------
-# 2. FÜL: IDŐSZAKOS VISSZATEKINTŐ ELEMZŐ
-# ------------------------------------------
-with main_tab2:
-    st.subheader("📅 Vizsgált Időszak Kiválasztása")
-    today_dt = date.today()
-    min_dt = today_dt - pd.Timedelta(days=365)
-    default_start = today_dt - pd.Timedelta(days=90)
-
-    start_dt, end_dt = st.slider(
-        "Húzd a csúszkát a kezdő és végdátum beállításához:",
-        min_value=min_dt,
-        max_value=today_dt,
-        value=(default_start, today_dt),
-        format="YYYY-MM-DD"
-    )
-    days_selected = (end_dt - start_dt).days
-    st.caption(f"Kiválasztott időszak: **{start_dt}** → **{end_dt}** ({days_selected} naptári nap)")
-
-    st.divider()
-    st.subheader(f"💻 Vezető Részvények Teljesítménye & Devizahatás ({selected_market_name})")
-
-    col_it1, col_it2 = st.columns((2, 1))
-    tech_options = list(mkt["top_tech"])
-    selected_it = col_it1.multiselect(
-        "Vizsgált részvények",
-        tech_options,
-        default=tech_options[:min(8, len(tech_options))],
-        key=f"tech_{selected_market_name}"
-    )
-    sim_invest_huf = col_it2.number_input(
-        "Szimulált befektetés részvényenként (Ft)",
-        min_value=100_000,
-        max_value=10_000_000,
-        value=1_000_000,
-        step=100_000
-    )
-
-    if selected_it and start_dt < end_dt:
-        df_it = analyze_period_multicurrency(tuple(selected_it), mkt["fx_ticker"], start_dt, end_dt, sim_invest_huf)
-
-        if not df_it.empty:
-            st.dataframe(df_it.sort_values(by="Valós Hozam HUF (%)", ascending=False), use_container_width=True, hide_index=True)
-
-            fig_fx = go.Figure()
-            fig_fx.add_trace(go.Bar(x=df_it["Ticker"], y=df_it["Helyi Hozam (%)"], name="Helyi Devizás Hozam (%)", marker_color="#3b82f6"))
-            fig_fx.add_trace(go.Bar(x=df_it["Ticker"], y=df_it["Valós Hozam HUF (%)"], name="Valós Hozam HUF-ban (%)", marker_color="#10b981"))
-            fig_fx.update_layout(
-                barmode="group",
-                title=f"Helyi Devizás Hozam vs. Forintosított (HUF) Hozam ({start_dt} – {end_dt})",
-                template="plotly_dark",
-                height=400,
-                margin=dict(l=10, r=10, t=40, b=10)
-            )
-            st.plotly_chart(fig_fx, use_container_width=True)
-
-    st.divider()
 # ==========================================
 # OLDALSÁV (SIDEBAR)
 # ==========================================
