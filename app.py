@@ -344,7 +344,6 @@ capital_huf = st.sidebar.number_input(
 capital_local = capital_huf / fx_rate
 risk_pct = st.sidebar.slider("Max. kockázat / trade (%)", 0.5, 2.5, config.RISK_PER_TRADE_PCT * 100, 0.25) / 100
 max_risk_huf = capital_huf * risk_pct
-max_risk_local = capital_local * risk_pct
 
 st.sidebar.divider()
 if mkt["fx_ticker"]:
@@ -395,12 +394,25 @@ with main_tab1:
         pos_fx_pair, pos_ccy = get_ticker_fx_pair(sel_ticker, mkt["fx_ticker"])
         pos_fx_rate = get_fx_rate(pos_fx_pair, fx_rate)
 
-     chart_df = get_chart_data(sel_ticker)
-     last_px = float(chart_df["Close"].iloc[-1]) if not chart_df.empty else 100.0
-     default_stop = round(last_px * 0.95, 2)
+        chart_df = get_chart_data(sel_ticker)
+        last_px = float(chart_df["Close"].iloc[-1]) if not chart_df.empty else 100.0
+        default_stop = round(last_px * 0.95, 2)
+        step_val = 10.0 if last_px > 1000 else 1.0
 
-     entry_price = st.number_input(f"Tervezett belépő ({pos_ccy})", min_value=0.1, value=round(last_px, 2), step=1.0, key=f"ent_{sel_ticker}")
-     stop_price = st.number_input(f"Stop-Loss szint ({pos_ccy})", min_value=0.05, value=default_stop, step=1.0, key=f"stp_{sel_ticker}")
+        entry_price = st.number_input(
+            f"Tervezett belépő ({pos_ccy})",
+            min_value=0.1,
+            value=round(last_px, 2),
+            step=step_val,
+            key=f"ent_{sel_ticker}"
+        )
+        stop_price = st.number_input(
+            f"Stop-Loss szint ({pos_ccy})",
+            min_value=0.05,
+            value=default_stop,
+            step=step_val,
+            key=f"stp_{sel_ticker}"
+        )
 
         if entry_price > stop_price:
             risk_per_share = entry_price - stop_price
@@ -419,7 +431,6 @@ with main_tab1:
 
     st.divider()
     st.subheader(f"📊 {sel_ticker} Technikai Grafikon & Stop-Loss Szintek")
-    chart_df = get_chart_data(sel_ticker)
     if not chart_df.empty:
         fig = go.Figure()
         fig.add_trace(go.Candlestick(
@@ -436,7 +447,7 @@ with main_tab1:
     st.divider()
     st.subheader("4. Aktív Pozíciók & Pajzs (Time-Stop + Hírradar)")
     default_positions = pd.DataFrame([
-        {"Ticker": mkt["watchlist"][0], "Belépő": 100.0, "Belépés dátuma": "2026-12-01"}
+        {"Ticker": mkt["watchlist"][0], "Belépő": round(last_px, 2), "Belépés dátuma": "2026-12-01"}
     ])
     edited_df = st.data_editor(default_positions, num_rows="dynamic", use_container_width=True, key=f"ed_{selected_market_name}")
 
