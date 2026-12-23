@@ -500,12 +500,12 @@ with main_tab2:
 
     col_s1, col_s2 = st.columns(2)
     shock_threshold = col_s1.slider("Minimális egynapos elmozdulás (%)", 5.0, 20.0, 8.0, 0.5)
-    scan_limit = col_s2.selectbox(
-        "Vizsgált S&P 500 cégek száma",
+ scan_limit = col_s2.selectbox(
+     "Vizsgált S&P 500 cégek száma",
 ,
-        index=0,
-        help="A teljes 503 cég letöltése kb. 15–25 másodpercet vehet igénybe."
-    )
+     index=0,
+     help="A teljes 503 cég letöltése kb. 15–25 másodpercet vehet igénybe."
+ )
 
     if st.button("⚡ S&P 500 Kiugrások / Beszakadások keresése", type="primary"):
         with st.spinner("Történelmi adatok letöltése és elemzése..."):
