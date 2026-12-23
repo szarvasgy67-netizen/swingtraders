@@ -246,3 +246,153 @@ if st.button("🛡️ Pozíciók és Hírek ellenőrzése"):
                     st.error(n) if "PIROS ZÁSZLÓ" in n else st.write(n)
                 if not news:
                     st.write("Nincs friss hír.")
+# --- ÚJ MODUL: 3 HÓNAPOS VISSZATEKINTŐ & DEVIZAHATÁS ELEMZŐ ---
+
+TOP_IT_TICKERS = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "AVGO", "ORCL", "CRM", "AMD", "ADBE", "PLTR"]
+
+@st.cache_data(ttl=3600)
+def get_sp500_tickers():
+    try:
+        url = "https://wikipedia.org"
+        tables = pd.read_html(url)
+        tickers = tables[0]["Symbol"].str.replace(".", "-", regex=False).tolist()
+        return tickers
+    except Exception:
+        # Tartalék lista, ha a Wikipedia nem elérhető
+        return TOP_IT_TICKERS + ["TSLA", "JPM", "V", "UNH", "XOM", "WMT", "LLY", "MA", "PG", "HD", "COST", "NFLX"]
+
+@st.cache_data(ttl=3600)
+def analyze_3m_it_and_fx(tickers):
+    fx = yf.download("HUF=X", period="3mo", progress=False)
+    if isinstance(fx.columns, pd.MultiIndex):
+        fx.columns = fx.columns.get_level_values(0)
+    fx_start = float(fx["Close"].iloc[0])
+    fx_end = float(fx["Close"].iloc[-1])
+    fx_change_pct = ((fx_end - fx_start) / fx_start) * 100
+
+    rows = []
+    for t in tickers:
+        try:
+            df = yf.download(t, period="3mo", progress=False)
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = df.columns.get_level_values(0)
+            if len(df) < 10:
+                continue
+            p_start = float(df["Close"].iloc[0])
+            p_end = float(df["Close"].iloc[-1])
+            p_max = float(df["High"].max())
+            p_min = float(df["Low"].min())
+
+            ret_usd = ((p_end - p_start) / p_start) * 100
+            max_gain_usd = ((p_max - p_start) / p_start) * 100
+            max_dd_usd = ((p_min - p_start) / p_start) * 100
+
+            # Forintban számolt hozam (belépéskori vs. mai USD/HUF árfolyammal)
+            val_start_huf = p_start * fx_start
+            val_end_huf = p_end * fx_end
+            ret_huf = ((val_end_huf - val_start_huf) / val_start_huf) * 100
+            fx_impact = ret_huf - ret_usd
+
+            rows.append({
+                "Ticker": t,
+                "3H Kezdő ($)": round(p_start, 2),
+                "Aktuális ($)": round(p_end, 2),
+                "Hozam USD (%)": round(ret_usd, 2),
+                "Devizahatás (%)": round(fx_impact, 2),
+                "Valós Hozam HUF (%)": round(ret_huf, 2),
+                "Max. Elérhető (%)": round(max_gain_usd, 2),
+                "Max. Visszaesés (%)": round(max_dd_usd, 2),
+            })
+        except Exception:
+            continue
+
+    return pd.DataFrame(rows), fx_start, fx_end, fx_change_pct
+
+@st.cache_data(ttl=3600)
+def scan_sp500_shocks(min_daily_move_pct=7.0, limit_tickers=150):
+    tickers = get_sp500_tickers()[:limit_tickers]
+    data = yf.download(tickers, period="3mo", group_by="ticker", progress=False, threads=True)
+    shocks = []
+
+    for t in tickers:
+        try:
+            df = data[t].dropna()
+            if len(df) < 5:
+                continue
+            df["Daily_Ret"] = df["Close"].pct_change() * 100
+            df["Vol_Avg20"] = df["Volume"].rolling(20).mean()
+
+            extreme_days = df[df["Daily_Ret"].abs() >= min_daily_move_pct]
+            for dt, row in extreme_days.iterrows():
+                rvol = row["Volume"] / row["Vol_Avg20"] if pd.notna(row["Vol_Avg20"]) and row["Vol_Avg20"] > 0 else 1.0
+                # Következő 5 kereskedési nap alakulása a sokk után (pattanás vagy továbbesés?)
+                idx_loc = df.index.get_loc(dt)
+                after_5d = None
+                if idx_loc + 5 < len(df):
+                    after_5d = ((df["Close"].iloc[idx_loc + 5] - row["Close"]) / row["Close"]) * 100
+
+                shocks.append({
+                    "Dátum": dt.strftime("%Y-%m-%d"),
+                    "Ticker": t,
+                    "Típus": "🚀 Kiugrott" if row["Daily_Ret"] > 0 else "💥 Beszakadt",
+                    "Napi változás (%)": round(float(row["Daily_Ret"]), 2),
+                    "Záróár ($)": round(float(row["Close"]), 2),
+                    "Forgalom (RVOL)": round(float(rvol), 1),
+                    "5 napos utóhatás (%)": round(float(after_5d), 2) if after_5d is not None else None
+                })
+        except Exception:
+            continue
+
+    res_df = pd.DataFrame(shocks)
+    if not res_df.empty:
+        res_df = res_df.sort_values(by="Dátum", ascending=False)
+    return res_df
+
+# --- FELÜLET (UI) MEGJELENÍTÉS ---
+st.divider()
+st.header("🕰️ 5. Múltbeli Teljesítmény & S&P 500 Sokk-Elemző (Elmúlt 3 Hónap)")
+
+tab_it, tab_sp500 = st.tabs(["💻 Top IT Részvények & USD/HUF Hatás", "⚡ S&P 500 Váratlan Esések & Ugrások"])
+
+with tab_it:
+    st.markdown("Mennyit hoztak vagy buktak a vezető IT részvények az elmúlt 3 hónapban, és **mennyit torzított ezen a forint árfolyama**?")
+    selected_it = st.multiselect("Vizsgált IT részvények", TOP_IT_TICKERS, default=TOP_IT_TICKERS[:8])
+    
+    if selected_it:
+        df_it, fx_s, fx_e, fx_chg = analyze_3m_it_and_fx(selected_it)
+        
+        c1, c2, c3 = st.columns(3)
+        c1.metric("USD/HUF 3 hónapja", f"{fx_s:.2f} Ft")
+        c2.metric("USD/HUF most", f"{fx_e:.2f} Ft", f"{fx_chg:+.2f}%")
+        c3.metric("Deviza hatása a HUF hozamra", f"{fx_chg:+.2f}%", help="Pozitív: a gyengülő forint növelte a forintban mért hozamodat. Negatív: az erősödő forint elvitt a hozamból.")
+
+        if not df_it.empty:
+            st.dataframe(df_it.sort_values(by="Valós Hozam HUF (%)", ascending=False), use_container_width=True, hide_index=True)
+
+            # Összehasonlító oszlopdiagram: USD hozam vs. HUF hozam
+            fig_fx = go.Figure()
+            fig_fx.add_trace(go.Bar(x=df_it["Ticker"], y=df_it["Hozam USD (%)"], name="Hozam USD-ben (%)", marker_color="#3b82f6"))
+            fig_fx.add_trace(go.Bar(x=df_it["Ticker"], y=df_it["Valós Hozam HUF (%)"], name="Valós Hozam HUF-ban (%)", marker_color="#10b981"))
+            fig_fx.update_layout(
+                barmode="group",
+                title="USD Hozam vs. Forintosított (HUF) Hozam az elmúlt 3 hónapban",
+                template="plotly_dark",
+                height=400,
+                margin=dict(l=10, r=10, t=40, b=10)
+            )
+            st.plotly_chart(fig_fx, use_container_width=True)
+
+with tab_sp500:
+    st.markdown("Váratlan egynapos kilengések az S&P 500 részvényeinél az elmúlt 3 hónapban (pl. gyorsjelentés, hír, szektor-sokk).")
+    col_s1, col_s2 = st.columns(2)
+    shock_threshold = col_s1.slider("Minimális napi elmozdulás (%)", 5.0, 20.0, 8.0, 0.5)
+    scan_limit = col_s2.selectbox("Vizsgált S&P 500 cégek száma (gyorsaság miatt)", [100, 250, 503], index=0)
+
+    if st.button("⚡ S&P 500 Kiugrások / Beszakadások keresése"):
+        with st.spinner("Történelmi adatok letöltése és elemzése..."):
+            df_shocks = scan_sp500_shocks(min_daily_move_pct=shock_threshold, limit_tickers=scan_limit)
+            if not df_shocks.empty:
+                st.write(f"**Találatok száma:** {len(df_shocks)} extrém kereskedési nap")
+                st.dataframe(df_shocks, use_container_width=True, hide_index=True)
+            else:
+                st.info("Nem volt ekkora napi elmozdulás a kiválasztott körben.")
